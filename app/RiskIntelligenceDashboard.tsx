@@ -3,6 +3,14 @@
 import { useMemo, useRef, useState } from "react";
 
 type ViewKey = "home" | "risk" | "regulatory" | "case" | "profile" | "ai";
+type AiEntryTask = "group-risk-report" | "full-action-plan";
+type RightPanelTab = "risk" | "policy" | "penalty";
+
+function getInitialAiEntryTask() {
+  if (typeof window === "undefined") return null;
+  const task = new URLSearchParams(window.location.search).get("task");
+  return task === "group-risk-report" || task === "full-action-plan" ? task : null;
+}
 
 const riskCategories = [
   ["网络安全风险", "1,286"],
@@ -503,6 +511,8 @@ const riskLibraryData: Record<string, RiskLibraryRecord> = {
 const regulatoryRegionOptions = ["全球", "欧洲", "北美", "亚太", "中东非洲"];
 const regulatorOptions = ["全部监管机构", "EBA", "ESMA", "EIOPA", "ECB", "PRA", "FCA", "OCC", "Federal Reserve", "FFIEC", "SEC", "HKMA", "MAS", "APRA", "Basel Committee", "FSB", "NIST", "ISO", "DFSA"];
 const contentTypeOptions = ["全部类型", "监管政策", "监管指引", "监管通知", "技术标准", "咨询文件", "监管通报"];
+const sidebarContentTypeOptions = ["监管政策", "监管指引", "监管通知", "处罚案例"];
+const sidebarStatusOptions = ["全部", "即将生效", "已生效", "已失效"];
 const topicOptions = ["全部主题", "ICT风险管理", "网络安全", "第三方风险", "云计算风险", "数据安全", "人工智能治理", "运营韧性", "事件报告", "外包管理", "访问权限管理"];
 const statusOptions = ["全部状态", "即将生效", "已生效", "已失效", "征求意见中"];
 const publishDateOptions = ["全部时间", "近30天", "近3个月", "近6个月", "近1年", "2026年", "2025年", "自定义日期范围"];
@@ -726,8 +736,18 @@ const regulatoryPolicies: RegulatoryPolicy[] = [
   },
 ];
 
+const POLICIES_PER_PAGE = 4;
+
 function getRegionPolicyCount(region: string) {
-  return regulatoryPolicies.filter((item) => item.region === region || region === "全球").length.toLocaleString();
+  return (region === "全球" ? regulatoryPolicies.length : regulatoryPolicies.filter((item) => item.region === region).length).toLocaleString();
+}
+
+function getPolicyContentTypeCount(contentType: string) {
+  return regulatoryPolicies.filter((item) => item.contentType === contentType).length.toLocaleString();
+}
+
+function getPolicyStatusCount(status: string) {
+  return (status === "全部" ? regulatoryPolicies.length : regulatoryPolicies.filter((item) => item.effectiveStatus === status).length).toLocaleString();
 }
 
 function isPolicyWithinDateFilter(policy: RegulatoryPolicy, filter: string, startDate: string, endDate: string) {
@@ -809,8 +829,28 @@ function filterCases(cases: EnforcementCase[], filters: CaseFilters, keyword = "
   });
 }
 
-function getPaginationItems(currentPage: number, totalPages: number): Array<number | "..."> {
+function getRiskRegionAliases(region: string) {
+  if (region === "欧洲") return ["欧洲", "EU", "UK", "英国", "欧盟"];
+  if (region === "北美") return ["北美", "US", "美国", "加拿大"];
+  if (region === "亚太") return ["亚太", "香港", "新加坡", "澳大利亚", "HK", "SG", "AP", "APRA", "亚洲"];
+  if (region === "中东非洲") return ["中东非洲", "中东", "非洲", "ME", "DFSA"];
+  if (region === "拉丁美洲") return ["拉丁美洲", "LATAM", "巴西", "墨西哥"];
+  return [region];
+}
+
+function riskRowMatchesRegion(row: string[], region: string) {
+  if (region === "全球") return true;
+  const text = row.join(" ");
+  return getRiskRegionAliases(region).some((alias) => text.includes(alias));
+}
+
+function getPaginationItems(currentPage: number, totalPages: number, maxVisiblePages = 7): Array<number | "..."> {
   if (totalPages <= 7) return Array.from({ length: totalPages }, (_, index) => index + 1);
+  if (maxVisiblePages <= 5) {
+    if (currentPage <= 2) return [1, 2, 3, "...", totalPages];
+    if (currentPage >= totalPages - 1) return [1, "...", totalPages - 2, totalPages - 1, totalPages];
+    return [1, "...", currentPage, "...", totalPages];
+  }
   if (currentPage <= 3) return [1, 2, 3, 4, 5, "...", totalPages];
   if (currentPage >= totalPages - 2) return [1, "...", totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
   return [1, "...", currentPage - 2, currentPage - 1, currentPage, currentPage + 1, currentPage + 2, "...", totalPages];
@@ -900,6 +940,7 @@ function RiskLibraryView({
   setActiveView: (view: ViewKey) => void;
   setCaseContext: (context: CaseContext) => void;
 }) {
+  const riskTableScrollRef = useRef<HTMLDivElement>(null);
   const [activeCategory, setActiveCategory] = useState("云计算风险");
   const [activeRegion, setActiveRegion] = useState("全球");
   const [activeTab, setActiveTab] = useState("典型事件");
@@ -932,23 +973,30 @@ function RiskLibraryView({
     ]),
     trendPoints: riskBase.trendPoints.map((point, index) => Math.min(96, point + (activeRegion === "全球" ? 0 : index % 3) * 2)),
   };
-  const riskTabLabels = [
-    ["典型事件", activeRisk.events.length],
-    ["监管关注", activeRisk.watch.length],
-    ["控制措施", activeRisk.controls.length],
-    ["行业趋势", activeRisk.trends.length],
-    ["相关风险", activeRisk.relatedRisks.length],
-  ] as const;
-  const riskTableRows = activeTab === "典型事件"
-    ? activeRisk.events
-    : activeTab === "监管关注"
-      ? activeRisk.watch.map(([flag, title, date, level]) => [flag, title, `${activeRegion}监管要求`, level, date])
-      : activeTab === "控制措施"
-        ? activeRisk.controls
-        : activeTab === "行业趋势"
-          ? activeRisk.trends.map(([trend, attention, judgement, summary]) => [trend, attention, judgement, summary, "中"])
-          : activeRisk.relatedRisks.map(([name, relation, level, action]) => [name, relation, "关联风险", level, action]);
-  const displayedRiskRows = riskTableRows.filter((row) => row.join("").toLowerCase().includes(riskKeyword.toLowerCase().trim()));
+  const riskRowsByTab: Record<string, string[][]> = {
+    典型事件: riskBase.events,
+    监管关注: activeRisk.watch.map(([flag, title, date, level]) => [flag, title, `${activeRegion}监管要求`, level, date]),
+    控制措施: activeRisk.controls,
+    行业趋势: activeRisk.trends.map(([trend, attention, judgement, summary]) => [trend, attention, judgement, summary, "中"]),
+    相关风险: activeRisk.relatedRisks.map(([name, relation, level, action]) => [name, relation, "关联风险", level, action]),
+  };
+  const normalizedRiskKeyword = riskKeyword.toLowerCase().trim();
+  const filteredRiskRowsByTab = Object.fromEntries(Object.entries(riskRowsByTab).map(([tab, rows]) => [
+    tab,
+    rows.filter((row) => {
+      const regionMatch = tab === "典型事件" || tab === "监管关注" ? riskRowMatchesRegion(row, activeRegion) : true;
+      const keywordMatch = !normalizedRiskKeyword || row.join("").toLowerCase().includes(normalizedRiskKeyword);
+      return regionMatch && keywordMatch;
+    }),
+  ])) as Record<string, string[][]>;
+  const riskTabLabels = Object.entries(filteredRiskRowsByTab).map(([tab, rows]) => [tab, rows.length] as const);
+  const displayedRiskRows = filteredRiskRowsByTab[activeTab] ?? [];
+  const resetRiskTableScroll = () => requestAnimationFrame(() => {
+    const node = riskTableScrollRef.current;
+    if (!node) return;
+    node.scrollTop = 0;
+    node.scrollLeft = 0;
+  });
 
   return (
     <main className="workspace three-column risk-workspace">
@@ -962,7 +1010,10 @@ function RiskLibraryView({
           <h3>风险分类</h3>
           <div className="filter-list">
             {riskCategories.map(([name, count]) => (
-              <button className={name === activeCategory ? "selected" : ""} key={name} onClick={() => setActiveCategory(name)} type="button">
+              <button className={name === activeCategory ? "selected" : ""} key={name} onClick={() => {
+                setActiveCategory(name);
+                resetRiskTableScroll();
+              }} type="button">
                 <span>{name}</span>
                 <em>{count}</em>
               </button>
@@ -982,7 +1033,10 @@ function RiskLibraryView({
           <div className="check-list">
             {regions.map(([name, count]) => (
               <label key={name}>
-                <input checked={name === activeRegion} onChange={() => setActiveRegion(name)} type="checkbox" />
+                <input checked={name === activeRegion} onChange={() => {
+                  setActiveRegion((current) => current === name && name !== "全球" ? "全球" : name);
+                  resetRiskTableScroll();
+                }} type="checkbox" />
                 <span>{name}</span>
                 <em>{count}</em>
               </label>
@@ -995,7 +1049,10 @@ function RiskLibraryView({
         <div className="search-panel">
           <label>
             <span>AI风险智能搜索</span>
-            <input onChange={(event) => setRiskKeyword(event.target.value)} placeholder="请输入风险关键词，例如：云服务集中风险、数据跨境等" value={riskKeyword} />
+            <input onChange={(event) => {
+              setRiskKeyword(event.target.value);
+              resetRiskTableScroll();
+            }} placeholder="请输入风险关键词，例如：云服务集中风险、数据跨境等" value={riskKeyword} />
           </label>
           <button type="button">检索</button>
         </div>
@@ -1084,38 +1141,46 @@ function RiskLibraryView({
         <div className="table-card card">
           <div className="tabs">
             {riskTabLabels.map(([tab, count]) => (
-              <button className={activeTab === tab ? "active" : ""} key={tab} onClick={() => setActiveTab(tab)} type="button">
-                {tab}{tab === "行业趋势" ? "" : ` (${count})`}
+              <button className={activeTab === tab ? "active" : ""} key={tab} onClick={() => {
+                setActiveTab(tab);
+                resetRiskTableScroll();
+              }} type="button">
+                {tab}（{count}）
               </button>
             ))}
           </div>
-          <table>
-            <tbody>
+          <div className="risk-table-frame" ref={riskTableScrollRef}>
+            <div className="risk-list">
               {displayedRiskRows.length === 0 ? (
-                <tr><td colSpan={5}>暂无符合当前筛选条件的数据，请调整风险分类或地区。</td></tr>
+                <div className="risk-empty-row">暂无符合当前筛选条件的数据</div>
               ) : displayedRiskRows.map(([date, title, area, tag, level]) => (
-                <tr
+                <button
+                  className="risk-row"
                   key={`${activeTab}-${title}`}
                   onClick={() => {
                     if (activeTab === "监管关注") setActiveView("regulatory");
                     if (activeTab === "相关风险" && riskLibraryData[date]) setActiveCategory(date);
                   }}
+                  type="button"
                 >
-                  <td>{date}</td>
-                  <td>{title}</td>
-                  <td>
-                    <span className="soft-tag">{area}</span>
-                  </td>
-                  <td>
-                    <span className="soft-tag strong">{tag}</span>
-                  </td>
-                  <td>
+                  <span className="risk-cell">{date}</span>
+                  <span className="risk-cell">{title}</span>
+                  <span className="risk-cell">
+                    <span className="soft-tag" title={area}>{area}</span>
+                  </span>
+                  <span className="risk-cell">
+                    <span className="soft-tag strong" title={tag}>{tag}</span>
+                  </span>
+                  <span className="risk-cell risk-level-cell">
                     <span className={level === "高" ? "risk-high" : "risk-mid"}>{level}</span>
-                  </td>
-                </tr>
+                  </span>
+                </button>
               ))}
-            </tbody>
-          </table>
+            </div>
+          </div>
+          <div className="risk-table-footer">
+            <span>共 {displayedRiskRows.length} 条</span>
+          </div>
         </div>
       </section>
 
@@ -1181,6 +1246,7 @@ function RegulatoryView({
 }) {
   const [activeRegion, setActiveRegion] = useState("欧洲");
   const [activePolicyId, setActivePolicyId] = useState("dora-rts");
+  const [currentPage, setCurrentPage] = useState(1);
   const [filters, setFilters] = useState({
     regulator: "全部监管机构",
     contentType: "全部类型",
@@ -1190,28 +1256,61 @@ function RegulatoryView({
     startDate: "",
     endDate: "",
   });
-  const regionalPolicies = regulatoryPolicies.filter((item) => item.region === activeRegion);
+  const [selectedSidebarContentTypes, setSelectedSidebarContentTypes] = useState<string[]>(sidebarContentTypeOptions);
+  const [selectedSidebarStatuses, setSelectedSidebarStatuses] = useState<string[]>(["全部"]);
+  const regionalPolicies = activeRegion === "全球" ? regulatoryPolicies : regulatoryPolicies.filter((item) => item.region === activeRegion);
   const availableRegulators = ["全部监管机构", ...Array.from(new Set(regionalPolicies.map((item) => item.regulator)))];
   const filteredPolicies = regionalPolicies.filter((item) => {
+    const sidebarTypeMatch = selectedSidebarContentTypes.length === sidebarContentTypeOptions.length
+      || selectedSidebarContentTypes.includes(item.contentType);
+    const sidebarStatusMatch = selectedSidebarStatuses.includes("全部")
+      || selectedSidebarStatuses.includes(item.effectiveStatus);
     const regulatorMatch = filters.regulator === "全部监管机构" || item.regulator === filters.regulator;
     const typeMatch = filters.contentType === "全部类型" || item.contentType === filters.contentType;
     const topicMatch = filters.topic === "全部主题" || item.topic === filters.topic;
     const statusMatch = filters.status === "全部状态" || item.effectiveStatus === filters.status;
     const dateMatch = isPolicyWithinDateFilter(item, filters.publishDate, filters.startDate, filters.endDate);
-    return regulatorMatch && typeMatch && topicMatch && statusMatch && dateMatch;
+    return sidebarTypeMatch && sidebarStatusMatch && regulatorMatch && typeMatch && topicMatch && statusMatch && dateMatch;
   });
-  const activePolicy = filteredPolicies.find((item) => item.id === activePolicyId) ?? filteredPolicies[0] ?? regionalPolicies[0] ?? regulatoryPolicies[0];
+  const policyTotalPages = Math.ceil(filteredPolicies.length / POLICIES_PER_PAGE);
+  const safePolicyPage = policyTotalPages === 0 ? 1 : Math.min(currentPage, policyTotalPages);
+  const pagedPolicies = filteredPolicies.slice((safePolicyPage - 1) * POLICIES_PER_PAGE, safePolicyPage * POLICIES_PER_PAGE);
+  const activePolicy = filteredPolicies.find((item) => item.id === activePolicyId) ?? pagedPolicies[0] ?? filteredPolicies[0] ?? regionalPolicies[0] ?? regulatoryPolicies[0];
   const hasPolicyResults = filteredPolicies.length > 0;
   const relatedCases = hasPolicyResults ? activePolicy.relatedCaseIds
     .map((id) => enforcementCases.find((item) => item.id === id))
     .filter((item): item is (typeof enforcementCases)[number] => Boolean(item)) : [];
   const updateFilter = (key: keyof typeof filters, value: string) => {
     setFilters((current) => ({ ...current, [key]: value }));
+    setCurrentPage(1);
     setActivePolicyId("");
   };
   const resetFilters = () => {
     setFilters({ regulator: "全部监管机构", contentType: "全部类型", topic: "全部主题", status: "全部状态", publishDate: "全部时间", startDate: "", endDate: "" });
+    setSelectedSidebarContentTypes(sidebarContentTypeOptions);
+    setSelectedSidebarStatuses(["全部"]);
+    setCurrentPage(1);
     setActivePolicyId("");
+  };
+  const toggleSidebarContentType = (name: string) => {
+    setSelectedSidebarContentTypes((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
+    setCurrentPage(1);
+    setActivePolicyId("");
+  };
+  const toggleSidebarStatus = (name: string) => {
+    setSelectedSidebarStatuses((current) => {
+      if (name === "全部") return ["全部"];
+      const withoutAll = current.filter((item) => item !== "全部");
+      const next = withoutAll.includes(name) ? withoutAll.filter((item) => item !== name) : [...withoutAll, name];
+      return next.length === 0 ? ["全部"] : next;
+    });
+    setCurrentPage(1);
+    setActivePolicyId("");
+  };
+  const goToPolicyPage = (page: number) => {
+    const nextPage = Math.min(Math.max(page, 1), Math.max(policyTotalPages, 1));
+    setCurrentPage(nextPage);
+    setActivePolicyId(filteredPolicies[(nextPage - 1) * POLICIES_PER_PAGE]?.id ?? "");
   };
   const openCases = (caseId?: string) => {
     setCaseContext({
@@ -1241,6 +1340,7 @@ function RegulatoryView({
                 key={name}
                 onClick={() => {
                   setActiveRegion(name);
+                  setCurrentPage(1);
                   setActivePolicyId("");
                   setFilters((current) => ({ ...current, regulator: "全部监管机构" }));
                 }}
@@ -1256,16 +1356,11 @@ function RegulatoryView({
         <section>
           <h3>内容类型</h3>
           <div className="check-list">
-            {[
-              ["监管政策", "1,245"],
-              ["监管指引", "856"],
-              ["监管通知", "357"],
-              ["处罚案例", "2,356"],
-            ].map(([name, count]) => (
+            {sidebarContentTypeOptions.map((name) => (
               <label key={name}>
-                <input defaultChecked type="checkbox" />
+                <input checked={selectedSidebarContentTypes.includes(name)} onChange={() => toggleSidebarContentType(name)} type="checkbox" />
                 <span>{name}</span>
-                <em>{count}</em>
+                <em>{getPolicyContentTypeCount(name)}</em>
               </label>
             ))}
           </div>
@@ -1274,16 +1369,11 @@ function RegulatoryView({
         <section>
           <h3>生效状态</h3>
           <div className="check-list">
-          {[
-              ["全部", ""],
-              ["即将生效", "245"],
-              ["已生效", "2,156"],
-              ["已失效", "57"],
-            ].map(([name, count], index) => (
+          {sidebarStatusOptions.map((name) => (
               <label key={name}>
-                <input defaultChecked={index === 0} type="checkbox" />
+                <input checked={selectedSidebarStatuses.includes(name)} onChange={() => toggleSidebarStatus(name)} type="checkbox" />
                 <span>{name}</span>
-                <em>{count}</em>
+                <em>{getPolicyStatusCount(name)}</em>
               </label>
             ))}
           </div>
@@ -1340,7 +1430,7 @@ function RegulatoryView({
         <div className="policy-items">
           {filteredPolicies.length === 0 ? (
             <div className="empty-state">暂无符合当前筛选条件的数据，请调整筛选条件。</div>
-          ) : filteredPolicies.map((item) => (
+          ) : pagedPolicies.map((item) => (
             <article className={item.id === activePolicy.id ? "selected" : ""} key={item.id} onClick={() => setActivePolicyId(item.id)}>
               <FlagBadge code={item.regionCode} />
               <div>
@@ -1359,14 +1449,23 @@ function RegulatoryView({
             </article>
           ))}
         </div>
-        <div className="pagination">
-          <span>共 {filteredPolicies.length} 条</span>
-          {[1, 2, 3, 4, 5].map((page) => (
-            <button className={page === 1 ? "active" : ""} key={page} type="button">
-              {page}
-            </button>
-          ))}
-          <button type="button">86</button>
+        <div className="pagination-wrapper">
+          <div className="pagination">
+            <span>共 {filteredPolicies.length} 条</span>
+            {policyTotalPages > 0 && (
+              <>
+                <button className="pagination-prev" disabled={safePolicyPage === 1} onClick={() => goToPolicyPage(safePolicyPage - 1)} type="button">上一页</button>
+                {getPaginationItems(safePolicyPage, policyTotalPages, 5).map((page, index) => page === "..." ? (
+                  <span className="page-ellipsis" key={`policy-ellipsis-${index}`}>…</span>
+                ) : (
+                  <button className={page === safePolicyPage ? "pagination-page active" : "pagination-page"} key={page} onClick={() => goToPolicyPage(page)} type="button">
+                    {page}
+                  </button>
+                ))}
+                <button className="pagination-next" disabled={safePolicyPage === policyTotalPages} onClick={() => goToPolicyPage(safePolicyPage + 1)} type="button">下一页</button>
+              </>
+            )}
+          </div>
         </div>
       </section>
 
@@ -1811,18 +1910,22 @@ function EnforcementCaseView({
             </button>
           ))}
         </div>
-        {totalPages > 0 && (
+        <div className="pagination-wrapper">
           <div className="pagination compact-pagination">
             <span>共{filteredCases.length}条</span>
-            <button disabled={safeCurrentPage === 1} onClick={() => goToPage(safeCurrentPage - 1)} type="button">上一页</button>
-            {getPaginationItems(safeCurrentPage, totalPages).map((page, index) => page === "..." ? (
-              <span className="page-ellipsis" key={`ellipsis-${index}`}>…</span>
-            ) : (
-              <button className={page === safeCurrentPage ? "active" : ""} key={page} onClick={() => goToPage(page)} type="button">{page}</button>
-            ))}
-            <button disabled={safeCurrentPage === totalPages} onClick={() => goToPage(safeCurrentPage + 1)} type="button">下一页</button>
+            {totalPages > 0 && (
+              <>
+                <button className="pagination-prev" disabled={safeCurrentPage === 1} onClick={() => goToPage(safeCurrentPage - 1)} type="button">上一页</button>
+                {getPaginationItems(safeCurrentPage, totalPages, 5).map((page, index) => page === "..." ? (
+                  <span className="page-ellipsis" key={`ellipsis-${index}`}>…</span>
+                ) : (
+                  <button className={page === safeCurrentPage ? "pagination-page active" : "pagination-page"} key={page} onClick={() => goToPage(page)} type="button">{page}</button>
+                ))}
+                <button className="pagination-next" disabled={safeCurrentPage === totalPages} onClick={() => goToPage(safeCurrentPage + 1)} type="button">下一页</button>
+              </>
+            )}
           </div>
-        )}
+        </div>
       </section>
 
       <section className="case-detail-panel card case-detail-wide">
@@ -1864,7 +1967,13 @@ function EnforcementCaseView({
   );
 }
 
-function ProfileView({ setActiveView }: { setActiveView: (view: ViewKey) => void }) {
+function ProfileView({
+  setActiveView,
+  setAiEntryTask,
+}: {
+  setActiveView: (view: ViewKey) => void;
+  setAiEntryTask: (task: AiEntryTask) => void;
+}) {
   const [activePlan, setActivePlan] = useState("30天");
   const [activeRegion, setActiveRegion] = useState("欧洲");
   const [reportGenerated, setReportGenerated] = useState(false);
@@ -1966,7 +2075,11 @@ function ProfileView({ setActiveView }: { setActiveView: (view: ViewKey) => void
             {Object.keys(planItems).map((tab) => <button className={activePlan === tab ? "active" : ""} key={tab} onClick={() => setActivePlan(tab)} type="button">{tab}</button>)}
           </div>
           {planItems[activePlan].map((item) => <p key={item}>{item}</p>)}
-          <button onClick={() => setActiveView("regulatory")} type="button">查看完整行动计划 &gt;</button>
+          <button onClick={() => {
+            setAiEntryTask("full-action-plan");
+            window.history.replaceState(null, "", "?task=full-action-plan");
+            setActiveView("ai");
+          }} type="button">查看完整行动计划 &gt;</button>
         </article>
         <article className="card ai-insight-card compact-profile-ai">
           <div className="section-heading"><i /><h2>AI风险画像摘要</h2></div>
@@ -1976,46 +2089,147 @@ function ProfileView({ setActiveView }: { setActiveView: (view: ViewKey) => void
             "第三方合同和退出计划存在较明显缺口",
           ].map((item) => <p key={item}>{item}</p>)}
           {reportGenerated && <span>集团风险报告已生成 Mock 摘要</span>}
-          <button onClick={() => setReportGenerated(true)} type="button">生成集团风险报告</button>
+          <button onClick={() => {
+            setReportGenerated(true);
+            setAiEntryTask("group-risk-report");
+            window.history.replaceState(null, "", "?task=group-risk-report");
+            setActiveView("ai");
+          }} type="button">生成集团风险报告</button>
         </article>
       </section>
     </main>
   );
 }
 
-function AiAssistantView() {
+function AiAssistantView({ entryTask }: { entryTask: AiEntryTask | null }) {
+  const aiTasks = ["分析欧洲子行云服务风险", "总结DORA核心要求", "查找近期IT治理处罚案例", "生成集团科技风险简报", "比较HKMA与MAS第三方风险要求"];
+  const routeTaskMap: Record<AiEntryTask, string> = {
+    "group-risk-report": "生成集团科技风险简报",
+    "full-action-plan": "生成集团科技风险简报",
+  };
+  const taskContents: Record<string, {
+    title: string;
+    summary: string;
+    sections: string[];
+    risks: string[];
+    policies: string[];
+    cases: string[];
+  }> = {
+    分析欧洲子行云服务风险: {
+      title: "欧洲子行云服务风险分析",
+      summary: "结论：当前风险等级为高，核心依据包括DORA第三方ICT管理要求、近期云外包处罚案例和业务连续性测试缺口。",
+      sections: ["核心结论：关键ICT第三方服务需纳入集团级台账和退出计划。", "重点关注事项：合同审计权、分包披露、服务恢复目标和退出演练证据。", "管理建议：优先核查欧洲子行关键云服务商合同与韧性测试记录。"],
+      risks: ["云服务集中风险 · 高关注", "第三方风险 · 关联度 96%", "运营韧性风险 · 中高风险"],
+      policies: ["DORA ICT第三方风险管理 · EBA · 2026-06-28 · 即将生效", "EBA ICT安全风险管理指引 · EBA · 2026-06-10 · 已生效"],
+      cases: ["某欧洲大型银行 · ECB · 2026-06-18 · €5,200,000", "某德国银行 · FCA · 2026-05-27 · €3,800,000"],
+    },
+    总结DORA核心要求: {
+      title: "DORA核心要求摘要",
+      summary: "结论：DORA重点覆盖ICT风险治理、重大事件报告、数字运营韧性测试和关键第三方服务管理。",
+      sections: ["核心结论：金融机构需要形成董事会监督、控制台账、第三方监测和事件报告闭环。", "重点关注事项：关键ICT服务识别、合同条款、退出计划和监管报告时限。", "管理建议：以欧洲机构为优先范围开展DORA差距分析和证据补强。"],
+      risks: ["ICT风险治理不足 · 高关注", "事件报告延迟 · 中风险", "第三方穿透管理 · 高风险"],
+      policies: ["DORA - 数字运营韧性法案 · EBA · 2026-06-28 · 高影响", "PRA Supervisory Statement SS2/25 · PRA · 2026-05-20 · 中高影响"],
+      cases: ["某欧洲大型银行 · ECB · 2026-06-18 · ICT第三方风险管理缺陷", "某法国银行 · OCC · 2026-04-12 · 重大ICT事件报告延迟"],
+    },
+    查找近期IT治理处罚案例: {
+      title: "近期IT治理处罚案例梳理",
+      summary: "结论：近期处罚集中在ICT治理、第三方管理、网络安全控制和重大事件报告流程缺口。",
+      sections: ["核心结论：处罚原因多与控制证据不足、职责边界不清和持续监测薄弱相关。", "重点关注事项：董事会报告、控制台账、漏洞修复时限和事件升级路径。", "管理建议：按监管区域建立处罚问题清单并映射集团整改责任部门。"],
+      risks: ["ICT风险治理不足 · 中高风险", "网络安全控制不足 · 中风险", "重大ICT事件报告延迟 · 中风险"],
+      policies: ["EBA Guidelines on ICT and Security Risk Management · EBA · 2026-06-10 · 已生效", "FFIEC IT Examination Handbook Update · FFIEC · 2026-05-18 · 已生效"],
+      cases: ["某保险集团 · HKMA · 2026-02-09 · €1,500,000", "某欧洲银行集团 · EIOPA · 2026-01-15 · €950,000"],
+    },
+    生成集团科技风险简报: {
+      title: entryTask === "full-action-plan" ? "集团科技风险完整行动计划" : entryTask === "group-risk-report" ? "集团科技风险报告" : "集团科技风险简报",
+      summary: entryTask === "full-action-plan" ? "结论：行动计划应围绕云外包集中度、第三方合同整改、运营韧性测试和监管证据补强分阶段推进。" : entryTask === "group-risk-report" ? "结论：集团科技风险处于中高水平，云服务集中度、第三方合同治理和海外机构监管一致性是报告重点。" : "结论：集团层面需重点关注云外包集中度、跨区域监管差异、运营韧性和网络安全控制执行证据。",
+      sections: entryTask === "full-action-plan" ? ["核心结论：30天内完成关键云服务商和高风险机构清单确认。", "重点关注事项：60天内补齐合同审计权、退出计划和监管报告流程证据。", "后续步骤：90天内完成集团级韧性测试、整改验收和管理层汇报。"] : ["核心结论：欧洲、北美和亚太监管均强化科技风险治理与第三方风险管理要求。", "重点关注事项：海外机构执行标准一致性、风险偏好指标和整改闭环。", "管理建议：形成面向管理层的区域风险热度、政策变化和处罚案例摘要。"],
+      risks: ["集团科技风险指数 · 82/100", "海外机构一致性监管 · 中高关注", "运营韧性 · 高关注"],
+      policies: ["Basel Committee Principles for Operational Resilience · Basel Committee · 2026-03-12 · 已生效", "Federal Reserve Operational Resilience Guidance · Federal Reserve · 2026-03-30 · 即将生效"],
+      cases: ["某欧洲大型银行 · ECB · 2026-06-18 · 高风险", "某意大利银行 · MAS · 2026-03-21 · 中风险"],
+    },
+    比较HKMA与MAS第三方风险要求: {
+      title: "HKMA与MAS第三方风险要求比较",
+      summary: "结论：HKMA更强调网络韧性评估和治理证据，MAS更关注技术风险管理、云外包持续监控和退出安排。",
+      sections: ["核心结论：两地监管都要求关键供应商持续监测、数据访问控制和风险评估更新。", "重点关注事项：香港机构需补强C-RAF自评，新加坡机构需完善TRM执行证据。", "管理建议：用统一第三方风险框架覆盖准入尽调、年度复评和退出演练。"],
+      risks: ["第三方风险评估不足 · 中风险", "数据访问控制不足 · 中风险", "网络韧性评估缺口 · 中风险"],
+      policies: ["HKMA Circular - Cyber Resilience Framework Update · HKMA · 2026-05-05 · 已生效", "MAS Notice 633 - Technology Risk Management · MAS · 2026-05-15 · 已生效"],
+      cases: ["某意大利银行 · MAS · 2026-03-21 · €1,950,000", "某保险集团 · HKMA · 2026-02-09 · €1,500,000"],
+    },
+  };
+  const [activeTask, setActiveTask] = useState(entryTask ? routeTaskMap[entryTask] : aiTasks[0]);
+  const [activeRightTab, setActiveRightTab] = useState<RightPanelTab>("risk");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const currentTaskContent = taskContents[activeTask];
+  const selectTask = (task: string) => {
+    setActiveTask(task);
+    setAiPrompt(`请帮我${task}`);
+  };
+
   return (
     <main className="workspace ai-workbench">
       <aside className="card ai-side">
         <button type="button">新建对话</button>
         <h3>常用分析任务</h3>
-        {["分析欧洲子行云服务风险", "总结DORA核心要求", "查找近期IT治理处罚案例", "生成集团科技风险简报", "比较HKMA与MAS第三方风险要求"].map((item) => <p key={item}>{item}</p>)}
+        {aiTasks.map((item) => (
+          <p
+            className={item === activeTask ? "ai-task-item selected" : "ai-task-item"}
+            key={item}
+            onClick={() => selectTask(item)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") selectTask(item);
+            }}
+            role="button"
+            tabIndex={0}
+          >
+            {item}
+          </p>
+        ))}
       </aside>
       <section className="card chat-panel">
         <div className="chat-head"><h1>AI风险情报工作台</h1><span>风险问答 · 政策解读 · 案例分析 · 机构画像 · 管理层简报</span></div>
         <div className="chat-answer">
-          <h2>欧洲子行云服务风险分析</h2>
-          <p>结论：当前风险等级为高，核心依据包括DORA第三方ICT管理要求、近期云外包处罚案例和业务连续性测试缺口。</p>
-          {["关键依据：DORA RTS、EBA ICT Guidelines、ECB处罚案例", "行动建议：建立供应商台账、退出计划和韧性测试机制", "输出能力：复制、重新生成、生成报告、导出摘要、加入风险清单"].map((item) => <span key={item}>{item}</span>)}
+          <h2>{currentTaskContent.title}</h2>
+          <p>{currentTaskContent.summary}</p>
+          {currentTaskContent.sections.map((item) => <span key={item}>{item}</span>)}
         </div>
         <div className="chat-input">
           <button type="button">上传文件</button>
           <button type="button">选择知识库</button>
-          <input placeholder="输入风险、政策或案例问题..." />
+          <input onChange={(event) => setAiPrompt(event.target.value)} placeholder="输入风险、政策或案例问题..." value={aiPrompt} />
           <button type="button">深度分析</button>
           <button type="button">生成简报</button>
         </div>
       </section>
       <aside className="card reference-panel">
-        <div className="detail-tabs">{["相关风险", "监管政策", "处罚案例"].map((tab, index) => <button className={index === 0 ? "active" : ""} key={tab} type="button">{tab}</button>)}</div>
-        {["云服务集中风险 · 关联度 96%", "DORA第三方ICT风险管理 · 2026-06-28", "EU-2026-0087 · ICT第三方风险管理缺陷"].map((item) => <article key={item}><strong>{item}</strong><span>查看详情</span></article>)}
+        <div className="detail-tabs">
+          <button className={activeRightTab === "risk" ? "active" : ""} onClick={() => setActiveRightTab("risk")} type="button">相关风险</button>
+          <button className={activeRightTab === "policy" ? "active" : ""} onClick={() => setActiveRightTab("policy")} type="button">监管政策</button>
+          <button className={activeRightTab === "penalty" ? "active" : ""} onClick={() => setActiveRightTab("penalty")} type="button">处罚案例</button>
+        </div>
+        {activeRightTab === "risk" && (
+          <div className="reference-group">
+            {currentTaskContent.risks.map((item) => <article key={item}><strong>{item}</strong><span>风险摘要</span></article>)}
+          </div>
+        )}
+        {activeRightTab === "policy" && (
+          <div className="reference-group">
+            {currentTaskContent.policies.map((item) => <article key={item}><strong>{item}</strong><span>政策摘要</span></article>)}
+          </div>
+        )}
+        {activeRightTab === "penalty" && (
+          <div className="reference-group">
+            {currentTaskContent.cases.map((item) => <article key={item}><strong>{item}</strong><span>案例摘要</span></article>)}
+          </div>
+        )}
       </aside>
     </main>
   );
 }
 
 export function RiskIntelligenceDashboard() {
-  const [activeView, setActiveView] = useState<ViewKey>("home");
+  const initialAiEntryTask = getInitialAiEntryTask();
+  const [activeView, setActiveView] = useState<ViewKey>(initialAiEntryTask ? "ai" : "home");
+  const [aiEntryTask, setAiEntryTask] = useState<AiEntryTask | null>(initialAiEntryTask);
   const [caseContext, setCaseContext] = useState<CaseContext>({});
 
   return (
@@ -2025,8 +2239,8 @@ export function RiskIntelligenceDashboard() {
       {activeView === "risk" && <RiskLibraryView setActiveView={setActiveView} setCaseContext={setCaseContext} />}
       {activeView === "regulatory" && <RegulatoryView setActiveView={setActiveView} setCaseContext={setCaseContext} />}
       {activeView === "case" && <EnforcementCaseView caseContext={caseContext} setActiveView={setActiveView} />}
-      {activeView === "profile" && <ProfileView setActiveView={setActiveView} />}
-      {activeView === "ai" && <AiAssistantView />}
+      {activeView === "profile" && <ProfileView setActiveView={setActiveView} setAiEntryTask={setAiEntryTask} />}
+      {activeView === "ai" && <AiAssistantView entryTask={aiEntryTask} />}
     </div>
   );
 }

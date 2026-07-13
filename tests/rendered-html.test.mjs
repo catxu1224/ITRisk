@@ -30,9 +30,9 @@ test("server-renders the risk intelligence platform", async () => {
 
   const html = await response.text();
   assert.match(html, /全球金融机构信息科技风险雷达/);
-  assert.match(html, /全球信息科技风险库/);
+  assert.match(html, /全球信息科技风险分布/);
   assert.match(html, /云服务集中风险/);
-  assert.match(html, /风险趋势分析/);
+  assert.match(html, /区域风险排名/);
   assert.doesNotMatch(html, /react-loading-skeleton|codex-preview|Your site is taking shape/);
 });
 
