@@ -421,16 +421,16 @@ function RegulatoryView() {
         </section>
       </aside>
 
-      <section className="policy-list card">
+      <section className="policy-list policy-dynamics-page card">
         <div className="section-heading">
           <i />
           <h2>监管政策与动态</h2>
         </div>
-        <div className="policy-filters">
+        <div className="policy-filter-grid" aria-label="监管政策筛选条件">
           {["监管机构", "内容类型", "主题领域", "生效状态", "发布日期"].map((item) => (
-            <button key={item} type="button">
-              {item}
-            </button>
+            <div className="policy-filter-item" key={item}>
+              <button type="button">{item}</button>
+            </div>
           ))}
         </div>
         <div className="policy-items">
